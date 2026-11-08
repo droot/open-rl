@@ -66,7 +66,7 @@
 <body>
 <header>
   <h1 id="home" title="Home">OpenRL</h1>
-  <nav><button data-tab="sweep" class="on">Sweep</button><button data-tab="fleet">Fleet</button><button data-tab="timeline">Timeline</button><button data-tab="weights">Weights</button><button data-tab="metrics">Metrics</button></nav>
+  <nav><button data-tab="sweep" class="on">Sweep</button><button data-tab="loop">RL loop</button><button data-tab="fleet">Fleet</button><button data-tab="timeline">Timeline</button><button data-tab="weights">Weights</button><button data-tab="metrics">Metrics</button></nav>
   <div class="right" id="conn">connecting</div>
 </header>
 <main>
@@ -91,6 +91,8 @@
     <details id="jobs-box"><summary style="margin:22px 0 8px;font-size:15px;font-weight:600;color:var(--soft);cursor:pointer;user-select:none">Jobs</summary>
     <table id="jobs"><thead><tr><th>sweep</th><th>#</th><th>job</th><th>model</th><th>type</th><th>seed</th><th>state</th><th>steps</th><th>run</th><th>views</th><th></th></tr></thead><tbody></tbody></table></details>
   </section>
+  <section class="tab" id="tab-loop">
+    <div class="stage-wrap"><div class="stage"><canvas id="loop"></canvas></div></div></section>
   <section class="tab" id="tab-fleet">
     <div class="row" style="margin-bottom:10px"><label>sweep <select id="fleet-run"><option value="">all</option></select></label></div>
     <div class="stage-wrap"><div class="stage"><canvas id="fleet"></canvas></div></div></section>
@@ -163,15 +165,15 @@
   }
   document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $('#home').onclick = () => showTab('sweep');
-  // presentation mode: p toggles it, 1 to 5 switch tabs, Escape leaves it (outside text fields)
-  const TABS = ['sweep', 'fleet', 'timeline', 'weights', 'metrics'];
+  // presentation mode: p toggles it, 1 to 6 switch tabs, Escape leaves it (outside text fields)
+  const TABS = ['sweep', 'loop', 'fleet', 'timeline', 'weights', 'metrics'];
   function setPresent(on) { document.body.classList.toggle('present', on); dispatchEvent(new Event('resize')); }
   if (/[?&]present=1/.test(location.hash) || new URLSearchParams(location.search).get('present') === '1') setPresent(true);
   addEventListener('keydown', e => {
     if (e.target.closest('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'p') setPresent(!document.body.classList.contains('present'));
     else if (e.key === 'Escape' && document.body.classList.contains('present') && !tl.sel) setPresent(false);
-    else if (e.key >= '1' && e.key <= '5') showTab(TABS[+e.key - 1]);
+    else if (e.key >= '1' && e.key <= '6') showTab(TABS[+e.key - 1]);
   });
   addEventListener('hashchange', () => showTab((location.hash.slice(1) || 'sweep').split('?')[0]));
   if (location.hash) showTab(location.hash.slice(1).split('?')[0]);
@@ -290,7 +292,7 @@
   var live = { byPod: new Map(), skew: 0, at: 0, done: new Map(), missing: false };
   const doneOf = pod => { if (!live.done.has(pod)) live.done.set(pod, { turns: [], runs: [] }); return live.done.get(pod); };
   every(500, 'now', async () => {
-    if (!$('#tab-fleet').classList.contains('on') && !$('#tab-timeline').classList.contains('on')) return;
+    if (!$('#tab-fleet').classList.contains('on') && !$('#tab-timeline').classList.contains('on') && !$('#tab-loop').classList.contains('on')) return;
     if (live.missing) return;
     let r; try { r = await api('/api/inspect/now'); } catch (e) { if (/: 404$/.test(e.message)) { live.missing = true; return; } throw e; }
     const nowS = r.at, next = new Map();
@@ -302,7 +304,8 @@
       for (const f of w.in_flight || []) if (!n || !(n.in_flight || []).some(g => g.run_id === f.run_id && g.since === f.since)) d.runs.push({ run: f.run_id, a: f.since, b: nowS });
     }
     for (const d of live.done.values()) { d.turns = d.turns.filter(([, b]) => nowS - b < 600); d.runs = d.runs.filter(x => nowS - x.b < 600); }
-    live = { ...live, byPod: next, skew: r.at - Date.now() / 1000, at: Date.now() / 1000 };
+    // a LoRA runtime's requests are counted by its sampling dispatcher, a worker record without a pod of its own
+    live = { ...live, byPod: next, disp: (r.workers || []).filter(w => !w.pod && w.role === 'dispatcher'), skew: r.at - Date.now() / 1000, at: Date.now() / 1000 };
   });
   // a worker's state for one chip: on the GPU, waiting for it, or idle; for a shared runtime, whether this job's work runs
   // Without /inspect/now: the worker's recorded turns, waits and per-run activity, replayed ACT_LAG seconds behind the
@@ -340,7 +343,7 @@
     return q;
   }
   every(2000, 'activity', async () => {
-    if (!$('#tab-fleet').classList.contains('on')) return;
+    if (!$('#tab-fleet').classList.contains('on') && !$('#tab-loop').classList.contains('on')) return;
     const nodes = (((inventory||{}).cluster||{}).nodes||[]).filter(n => (n.gpus||[]).length).map(n => n.name); if (!nodes.length) return;
     const since = Math.round((sweepStart || Date.now()/1000 - 600) - 60);
     const all = await Promise.all(nodes.map(n => api(`/api/inspect/activity?node_id=${encodeURIComponent(n)}&since=${since}`)));
@@ -1070,7 +1073,193 @@
   // the job timeline links to weights; fleet rows open the timeline, and a double-click opens weights
   $('#fleet').addEventListener('dblclick', e => { const r = e.currentTarget.getBoundingClientRect(); const x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height; const h = hits.find(h => h.kind === 'job' && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h); if (h) openWeights(h.id); });
 
-  (function frame() { tick(); drawFleet(); drawTimeline(); drawWeights(); drawMetrics(); requestAnimationFrame(frame); })();
+  // ---- RL loop: one job of the sweep, live. The sampler Pod writes answers, the client scores them, the trainer Pod
+  // learns from them and syncs its new weights back to the sampler. Pods and GPUs come from the activity lanes, the
+  // stage from the workers' live state (/inspect/now): requests in flight on the sampler are sampling, the trainer's
+  // current op is training or the weight sync (save_weights_for_sampler), and the gap after sampling is the client
+  // scoring. Without a job in flight the diagram runs the loop on its own, as an explainer.
+  var lp = { kind: 'lora', job: null, run: null, stage: 'idle', last: 'idle', since: 0, durs: {}, steps: null, stepsAt: 0, metrics: null, metricsAt: 0, hits: [], stepSeen: null, stepAt: -9, narr: null };
+  { const m = location.hash.match(/[?&]kind=(lora|fft)/); if (m) lp.kind = m[1]; }  // stills and bookmarks: #loop?kind=fft
+  const lpDone = j => j.state === 'succeeded' || j.state === 'failed';
+  function loopCandidates(kind) {
+    const pool = fleetJobs.some(j => !lpDone(j)) ? fleetJobs : jobsList;
+    return pool.filter(j => j.kind === kind && !lpDone(j)).sort((a, b) => a.created_at - b.created_at);
+  }
+  function loopSetJob(j) { const name = j ? j.name : null; if (name === lp.job) return; lp.job = name; lp.run = null; lp.stage = lp.last = 'idle'; lp.since = MO.now; lp.durs = {}; lp.steps = null; lp.metrics = null; lp.stepsAt = lp.metricsAt = 0; lp.stepSeen = null; }
+  function loopJob() {
+    const j = lp.job && jobsList.find(x => x.name === lp.job);
+    if (j && j.kind === lp.kind && !lpDone(j)) return j;
+    // a job already stepping, else one with workers, else the first in line
+    const c = loopCandidates(lp.kind), stepping = x => x.run_id && runs[x.run_id] && (runs[x.run_id].steps || 0) > 0;
+    const pick = c.find(stepping) || c.find(x => x.run_id && loopPods(x.run_id).trainer) || c[0] || null;
+    loopSetJob(pick); return pick;
+  }
+  function loopNext() { const c = loopCandidates(lp.kind); if (!c.length) return; const i = c.findIndex(x => x.name === lp.job); loopSetJob(c[(i + 1) % c.length]); }
+  function loopKind(k) { if (lp.kind === k) return; lp.kind = k; loopSetJob(null); }
+  // the newest open lane per role that serves the run
+  function loopPods(r) {
+    const ls = fleetAct.lanes.filter(l => !l.ended && (l.run_ids || []).includes(r)), t0 = l => ((l.intervals || [])[0] || [0])[0];
+    const pick = role => ls.filter(l => l.role === role).sort((a, b) => t0(b) - t0(a))[0] || null;
+    return { trainer: pick('trainer'), sampler: pick('sampler') };
+  }
+  const OP_WORD = { forward_backward: 'computing gradients', optim_step: 'updating weights', forward: 'scoring tokens', save_weights_for_sampler: 'publishing weights' };
+  function loopLive(r, pods) {
+    const tw = pods.trainer && live.byPod.get(pods.trainer.pod), sw = pods.sampler && live.byPod.get(pods.sampler.pod);
+    // the sampler's requests in flight: on its own record (full fine-tuning) or on the dispatcher's, for the runs it serves (LoRA)
+    const served = new Set(pods.sampler ? pods.sampler.run_ids || [] : []), sIn = [...(sw ? sw.in_flight || [] : []), ...(live.disp || []).flatMap(w => w.in_flight || []).filter(f => served.has(f.run_id))];
+    const mineT = tw && tw.current && tw.current.run_id === r, mineS = sIn.some(f => f.run_id === r) || !!(sw && sw.current && sw.current.run_id === r);
+    const stage = mineT ? (/^save/.test(tw.current.op) ? 'sync' : 'train') : mineS ? 'sample' : null;
+    return { tw, sw, sIn, mineT, mineS, stage };
+  }
+  async function pollLoop() {
+    if (!$('#tab-loop').classList.contains('on') || !lp.run) return;
+    const now = Date.now();
+    if (now - lp.stepsAt > 3000) { lp.stepsAt = now; try { const st = await api(`/api/inspect/runs/${lp.run}/steps?last=3&fields=delta`); lp.steps = st.steps || []; } catch (e) { /* no run record yet */ } }
+    if (now - lp.metricsAt > 5000 && lp.job) { lp.metricsAt = now; try { const m = await api(`/api/sweep/metrics?jobs=${encodeURIComponent(lp.job)}`); const rows = ((m.jobs || {})[lp.job] || {}).rows || []; lp.metrics = rows[rows.length - 1] || null; } catch (e) { /* no log yet */ } }
+  }
+  setInterval(pollLoop, 1000);
+  addEventListener('keydown', e => {
+    if (e.target.closest('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey || !$('#tab-loop').classList.contains('on')) return;
+    if (e.key === 'l') loopKind('lora'); else if (e.key === 'f') loopKind('fft'); else if (e.key === 'n') loopNext();
+  });
+  $('#loop').addEventListener('click', e => { const r = e.currentTarget.getBoundingClientRect(); const x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+    const h = lp.hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h); if (h) h.fn(); });
+  // a point a share t of the way along a polyline
+  function along(pts, t) {
+    const segs = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1])), total = segs.reduce((a, b) => a + b, 0);
+    let d = clamp(t) * total; for (let i = 0; i < segs.length; i++) { if (d <= segs[i]) { const k = segs[i] ? d / segs[i] : 0; return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k]; } d -= segs[i]; }
+    return pts[pts.length - 1];
+  }
+  function flow(ctx, key, pts, color, on) {
+    const lit = approach('lp-flow:' + key, on ? 1 : 0, 0.15, 0);
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.lineWidth = 4; ctx.strokeStyle = mix(T.line, color, 0.25 + 0.75 * lit); ctx.stroke();
+    // the head
+    const [x1, y1] = pts[pts.length - 1], [x0, y0] = pts[pts.length - 2], a = Math.atan2(y1 - y0, x1 - x0), s = 16;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - s * Math.cos(a - 0.45), y1 - s * Math.sin(a - 0.45)); ctx.lineTo(x1 - s * Math.cos(a + 0.45), y1 - s * Math.sin(a + 0.45)); ctx.closePath();
+    ctx.fillStyle = mix(T.line, color, 0.25 + 0.75 * lit); ctx.fill();
+    // packets travelling along it while the stage runs
+    if (lit > 0.02) { ctx.globalAlpha = lit; ctx.fillStyle = color; for (let k = 0; k < 4; k++) { const [px, py] = along(pts, (MO.now * 0.45 + k / 4) % 1); ctx.beginPath(); ctx.arc(px, py, 7, 0, 7); ctx.fill(); } }
+    ctx.restore();
+  }
+  function loopBox(ctx, key, x, y, w, h, color, on, dashed) {
+    const lit = approach('lp-box:' + key, on ? 1 : 0, 0.15, 0);
+    ctx.save();
+    if (lit > 0.02) { ctx.shadowColor = color; ctx.shadowBlur = 40 * lit; }
+    rr(ctx, x, y, w, h, 18); ctx.fillStyle = mix(T.tile, T.tileOn, lit); ctx.fill(); ctx.shadowBlur = 0;
+    if (dashed) ctx.setLineDash([10, 8]);
+    ctx.lineWidth = 2 + 2 * lit; ctx.strokeStyle = mix(T.line, color, 0.3 + 0.7 * lit); ctx.stroke();
+    ctx.restore(); return lit;
+  }
+  function podTag(ctx, x, y, color) { ctx.font = `700 18px ${MONO}`; const w = ctx.measureText('Pod').width + 22; rr(ctx, x, y - 15, w, 30, 15); ctx.lineWidth = 2; ctx.strokeStyle = color; ctx.stroke(); mono(ctx, 'Pod', x + w / 2, y + 1, 18, color, 'center', 700); }
+  function drawLoop() {
+    const canvas = $('#loop'); if (!canvas.offsetParent) return; const ctx = setup(canvas); lp.hits = [];
+    ctx.fillStyle = T.bg; ctx.fillRect(0, 0, W, H);
+    const j = loopJob(), demo = !j, color = lp.kind === 'lora' ? T.lora : T.fft, R = recipe;
+    const perStep = R ? R.group_size * R.groups_per_batch : 64, groups = R ? R.groups_per_batch : 8, gsize = R ? R.group_size : 8;
+    const r = j && j.run_id, run = r ? runs[r] : null, st = j ? stateOf(j) : null;
+    if (r && r !== lp.run) lp.run = r;
+    const pods = r ? loopPods(r) : { trainer: null, sampler: null }, L = r ? loopLive(r, pods) : { stage: null };
+    // the stage now: live when the job runs, a timed cycle as an explainer when no job is in flight
+    let stage;
+    if (demo) stage = ['sample', 'reward', 'train', 'sync'][Math.floor(MO.now / 2.8) % 4];
+    else if (!pods.trainer && !pods.sampler) stage = 'idle';
+    else stage = L.stage || ((lp.last === 'sample' || lp.last === 'reward') && MO.now - lp.since < 60 ? 'reward' : 'idle');
+    if (!demo && stage !== lp.stage) { if (lp.stage === 'sample' || lp.stage === 'reward') lp.durs[lp.stage] = MO.now - lp.since; lp.stage = stage; lp.since = MO.now; if (stage !== 'idle') lp.last = stage; }
+    const show = demo ? stage : stage === 'idle' ? null : stage;
+    // ---- title and the job
+    text(ctx, 'The RL loop', 72, 84, 48, T.ink, 'left', 700);
+    if (demo) text(ctx, 'Every job in the sweep runs this loop. Start a sweep to follow one live.', 72, 138, 24, T.soft);
+    else { const sub = `${tag(j)}  ${short(j.model)}  ${j.kind === 'lora' ? 'LoRA' : 'full fine-tuning'}  ·  seed ${j.seed}`; mono(ctx, sub, 72, 138, 24, T.soft);
+      ctx.font = `500 24px ${MONO}`; const sw = ctx.measureText(sub).width; liveDot(ctx, 72 + sw + 26, 138, st === 'running'); text(ctx, st === 'running' ? 'live' : st === 'waiting' ? 'queued' : 'starting', 72 + sw + 42, 138, 20, st === 'running' ? T.ok : T.faint); }
+    // the toggle: LoRA or full fine-tuning (keys l and f; n for the next job of the kind)
+    { let x = W - 72; const pills = [['fft', 'full fine-tuning', T.fft], ['lora', 'LoRA', T.lora]];
+      for (const [k, label, c] of pills) { ctx.font = `600 22px ${SANS}`; const w = ctx.measureText(label).width + 40; x -= w; const on = lp.kind === k;
+        rr(ctx, x, 62, w, 44, 22); ctx.fillStyle = on ? c : T.tile; ctx.fill(); if (!on) { ctx.lineWidth = 1.5; ctx.strokeStyle = T.line; ctx.stroke(); }
+        text(ctx, label, x + w / 2, 85, 22, on ? T.bg : T.soft, 'center', 600); lp.hits.push({ x, y: 62, w, h: 44, fn: () => loopKind(k) }); x -= 12; }
+      if (!demo && loopCandidates(lp.kind).length > 1) { text(ctx, `n: next job (${loopCandidates(lp.kind).findIndex(x => x.name === lp.job) + 1} of ${loopCandidates(lp.kind).length})`, W - 72, 132, 17, T.faint, 'right'); lp.hits.push({ x: W - 300, y: 118, w: 228, h: 30, fn: loopNext }); } }
+    // ---- geometry
+    const BY = 260, BH = 360, SX = 110, BW = 540, TX = W - 110 - BW, RX = 780, RW = W - 2 * RX, RY = BY + 70, RH = 220, MID = BY + BH / 2;
+    const dev = lane => lane && devicesList().find(d => (lane.gpu_uuids || []).includes(d.id));
+    const neighbours = lane => lane ? fleetAct.lanes.filter(l => !l.ended && l !== lane && l.pod !== lane.pod && (l.gpu_uuids || []).some(g => (lane.gpu_uuids || []).includes(g))).length : 0;
+    const liveJobs = lane => lane ? (lane.run_ids || []).filter(x => { const jj = runJob(x); return jj && !lpDone(jj); }).length : 0;
+    // ---- the two Pods
+    const podBox = (role, x, lane, w) => {
+      const on = show === (role === 'sampler' ? 'sample' : 'train') || (role === 'trainer' && show === 'sync');
+      const lit = loopBox(ctx, role, x, BY, BW, BH, color, on, !demo && !lane);
+      text(ctx, role === 'sampler' ? 'Sampler' : 'Trainer', x + 32, BY + 52, 40, color, 'left', 700);
+      ctx.font = `700 40px ${SANS}`; podTag(ctx, x + 32 + ctx.measureText(role === 'sampler' ? 'Sampler' : 'Trainer').width + 18, BY + 52, color);
+      text(ctx, role === 'sampler' ? 'vLLM: writes answers with the current weights' : 'PyTorch: learns from the scored answers', x + 32, BY + 100, 19, T.soft);
+      let y = BY + 150;
+      if (demo) { mono(ctx, role === 'sampler' ? 'one GPU' : 'one GPU', x + 32, y, 22, T.faint); }
+      else if (!lane) { mono(ctx, st === 'waiting' ? 'waiting for a GPU' : 'being placed…', x + 32, y, 22, T.wait); }
+      else { const d = dev(lane); mono(ctx, fit(ctx, (lane.pod || '').replace(/^orw-/, ''), BW - 64, 18), x + 32, y, 18, T.faint);
+        mono(ctx, d ? `${d.name}  ·  ${d.model.replace(' HBM3', '')}` : 'GPU', x + 32, y + 36, 24, T.ink, 'left', 700);
+        const n = neighbours(lane), k = liveJobs(lane);
+        const share = j.kind === 'lora' ? (k > 1 ? (role === 'sampler' ? `one vLLM serves ${k} LoRA jobs at once` : `one trainer takes turns for ${k} LoRA jobs`) : (role === 'sampler' ? 'one vLLM for every LoRA job on this model' : 'one trainer for every LoRA job on this model')) : n ? `shares the GPU with ${n} other worker${n === 1 ? '' : 's'}, in turns` : 'has the GPU to itself';
+        text(ctx, share, x + 32, y + 74, 19, T.soft); }
+      // what it does now
+      let now, nowColor = color;
+      if (demo) now = on ? (role === 'sampler' ? `writing ${perStep} answers` : show === 'sync' ? 'publishing weights' : 'computing gradients') : 'idle';
+      else if (!lane) { now = st === 'waiting' ? 'queued' : 'starting: loading the model'; nowColor = T.faint; }
+      else if (role === 'sampler') { const f = L.sIn.filter(q => q.run_id === r).reduce((a, q) => a + (q.count || 1), 0), others = new Set(L.sIn.map(q => q.run_id).filter(q => q !== r)).size;
+        const sWait = L.mineS && !!L.sw && L.sw.phase === 'waiting';
+        now = sWait ? 'waiting for its GPU turn' : L.mineS ? `writing answers${f > 1 ? ` (${f} requests)` : ''}` : others ? `serving ${others} other job${others === 1 ? '' : 's'}` : 'idle'; nowColor = sWait ? T.wait : L.mineS ? color : others ? T.soft : T.faint; }
+      else { now = L.mineT ? (L.tw.phase === 'waiting' ? 'waiting for its GPU turn' : OP_WORD[L.tw.current.op] || L.tw.current.op) : L.tw && L.tw.current ? 'training another job' : 'idle';
+        if (L.mineT && L.tw.phase === 'waiting') nowColor = T.wait; else if (!L.mineT) nowColor = L.tw && L.tw.current ? T.soft : T.faint; }
+      ctx.fillStyle = T.line; ctx.fillRect(x + 32, BY + BH - 92, BW - 64, 1);
+      roll(ctx, 'lp-now:' + role, now, x + 32, BY + BH - 52, 30, mix(T.faint, nowColor, Math.max(lit, now === 'idle' ? 0 : 0.85)), 'left', 700);
+      // the last time this stage took
+      const step = lp.steps && [...lp.steps].reverse().find(s => s.complete), ops = step ? step.ops : {}, sec = n => (ops[n] || {}).seconds || 0;
+      const last = demo ? '' : role === 'sampler' ? (lp.durs.sample ? `last ${lp.durs.sample.toFixed(1)} s` : '') : step ? `last ${(sec('forward_backward') + sec('optim_step')).toFixed(1)} s` : '';
+      if (last) mono(ctx, last, x + BW - 32, BY + BH - 52, 20, T.faint, 'right');
+    };
+    podBox('sampler', SX, pods.sampler); podBox('trainer', TX, pods.trainer);
+    // ---- reward, in the client Job
+    { const lit = loopBox(ctx, 'reward', RX, RY, RW, RH, T.ok, show === 'reward');
+      text(ctx, 'Reward', RX + RW / 2, RY + 48, 34, mix(T.soft, T.ok, 0.4 + 0.6 * lit), 'center', 700);
+      text(ctx, 'in the client Job', RX + RW / 2, RY + 84, 18, T.faint, 'center');
+      text(ctx, 'right final answer: 1, else 0', RX + RW / 2, RY + 128, 20, T.soft, 'center');
+      text(ctx, 'GRPO: each vs. its group\'s mean', RX + RW / 2, RY + 160, 20, T.soft, 'center');
+      if (!demo && lp.durs.reward && lp.durs.reward < 60) mono(ctx, `last ${lp.durs.reward.toFixed(1)} s`, RX + RW / 2, RY + RH - 22, 17, T.faint, 'center'); }
+    // ---- the arrows
+    flow(ctx, 'answers', [[SX + BW + 6, MID], [RX - 10, MID]], color, show === 'sample' || show === 'reward');
+    text(ctx, `${perStep} answers`, (SX + BW + RX) / 2, MID - 30, 19, T.soft, 'center', 600);
+    flow(ctx, 'scored', [[RX + RW + 6, MID], [TX - 10, MID]], color, show === 'reward' || show === 'train');
+    text(ctx, 'scored', (RX + RW + TX) / 2, MID - 30, 19, T.soft, 'center', 600);
+    const SY = BY + BH + 150, sync = [[TX + BW / 2, BY + BH + 6], [TX + BW / 2, SY], [SX + BW / 2, SY], [SX + BW / 2, BY + BH + 14]];
+    flow(ctx, 'sync', sync, color, show === 'sync');
+    { // the weight sync label, on the arrow
+      const step = lp.steps && [...lp.steps].reverse().find(s => s.ops && s.ops.save_weights_for_sampler && s.complete), m = step ? (step.ops.save_weights_for_sampler.metrics || {}) : {};
+      const pct = (m['delta/density_pct'] || {}).mean, changed = (m['delta/changed_elements'] || {}).mean, total = (m['delta/total_elements'] || {}).mean, sec = step ? step.ops.save_weights_for_sampler.seconds : null;
+      const what = lp.kind === 'lora' ? 'the new LoRA adapter, a few MB; the base model never moves'
+        : pct && changed > 0 ? `a sparse delta: ${fmtN(Math.round(changed))} of ${fmtN(Math.round(total))} weights (${pct.toFixed(1)}%)` : 'a sparse delta: only the weights that changed';
+      const label = `weight sync  ·  ${what}${sec ? `  ·  ${sec.toFixed(1)} s` : ''}`;
+      ctx.font = `600 22px ${SANS}`; const w = ctx.measureText(label).width + 48, lit = approach('lp-flow:sync', show === 'sync' ? 1 : 0, 0.15, 0);
+      rr(ctx, W / 2 - w / 2, SY - 26, w, 52, 26); ctx.fillStyle = T.bg; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = mix(T.line, color, 0.3 + 0.7 * lit); ctx.stroke();
+      text(ctx, label, W / 2, SY + 1, 22, mix(T.soft, T.ink, lit), 'center', 600); }
+    // ---- the step, under the reward
+    { const cy = RY + RH + 70;
+      if (demo) { mono(ctx, `${groups} problems × ${gsize} answers = 1 step`, W / 2, cy, 24, T.soft, 'center', 600); }
+      else { const n = Math.min(run ? run.steps || 0 : 0, j.steps); if (lp.stepSeen !== null && n > lp.stepSeen) lp.stepAt = MO.now; lp.stepSeen = n;
+        const pulse = clamp(1 - (MO.now - lp.stepAt) / 1.2);
+        roll(ctx, 'lp-step', n ? `step ${n} of ${j.steps}` : `step 0 of ${j.steps}`, W / 2, cy, 40, mix(T.ink, color, pulse), 'center', 700, MONO);
+        const mt = lp.metrics; if (mt && mt.correct !== undefined) mono(ctx, `accuracy ${Math.round(mt.correct * 100)}%   reward ${(mt.reward || 0).toFixed(2)}`, W / 2, cy + 44, 20, T.soft, 'center'); } }
+    // ---- what is happening, in one sentence
+    const NARR = {
+      sample: `Sampling: the sampler Pod writes ${gsize} answers to each of ${groups} math problems, with the current weights.`,
+      reward: 'Reward: the client checks every answer; GRPO rates each one against the other answers to the same problem.',
+      train: 'Training: the trainer Pod turns the rated answers into a gradient and updates the model.',
+      sync: lp.kind === 'lora' ? 'Weight sync: the trainer hands the sampler the updated adapter. The next step samples with it.' : 'Weight sync: the trainer ships only the weights that changed to the sampler Pod. The next step samples with them.',
+    };
+    let narr = show ? NARR[show] : lp.narr || 'Each step: sample, score, train, sync. Trainer and sampler are separate Pods; only the weights cross between them.';
+    if (show) lp.narr = narr;
+    if (!demo && !show && !(run && run.steps)) narr = pods.trainer || pods.sampler ? 'Starting: the Pods have their GPUs; they load the model and warm up before the first step.' : st === 'waiting' ? 'Queued: the scheduler is finding GPUs for this job\'s two Pods.' : 'Starting: the Pods load the model and compile kernels before the first step.';
+    const NY = H - 92; rr(ctx, 72, NY - 34, W - 144, 68, 14); ctx.fillStyle = T.tile; ctx.fill();
+    roll(ctx, 'lp-narr', narr, 104, NY, 25, T.ink, 'left', 500);
+  }
+  (function frame() { tick(); drawLoop(); drawFleet(); drawTimeline(); drawWeights(); drawMetrics(); requestAnimationFrame(frame); })();
   { const m = location.hash.match(/^#weights\?job=([^&]+)/); if (m) { const want = decodeURIComponent(m[1]); const t = setInterval(() => { if (jobsList.length) { clearInterval(t); openWeights(want); } }, 500); } }
   if (/[?&]others=1/.test(location.hash)) othersBox.checked = true;
   { const m = location.hash.match(/[?&]sel=([0-9.]+),([0-9.]+)/); if (m) tl.sel = { a: +m[1], b: +m[2] }; }  // stills: &sel=<unix a>,<unix b>

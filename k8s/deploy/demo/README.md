@@ -33,6 +33,15 @@ a Job is matched to its run.
   it is edited. The job list below is collapsed until opened; jobs are listed
   newest first, and sweeps get a letter (A is the newest) so job numbers stay
   unambiguous across sweeps.
+- **RL loop.** One job of the sweep, live: its sampler Pod and trainer Pod
+  with their GPUs and who shares them, a reward stage for the client's scoring,
+  and the weight sync back to the sampler. The stage running now lights up,
+  from the workers' live state (requests in flight on the sampler, the
+  trainer's current op); the step count, accuracy, reward and the last weight
+  sync's size come from the run's steps and the client's metrics. `l` and `f`
+  pick a LoRA or a full fine-tuning job, `n` the next one; `#loop?kind=fft`
+  opens on full fine-tuning. With no job in flight it cycles through the loop
+  as an explainer.
 - **Fleet.** A headline (how many jobs share how many GPUs), counts (running,
   the queue while anything waits, done, steps done), the job table, and the
   pool: a box per node with one row per GPU and one chip per job a worker
@@ -77,7 +86,7 @@ the activity history instead, about 8 s behind.
 
 Press `p` (or open `/?present=1#fleet`) for presentation mode: the canvas
 fills the screen, the selectors and hints are hidden, and the header slides
-in when the pointer touches the top edge. Keys `1` to `5` switch tabs and
+in when the pointer touches the top edge. Keys `1` to `6` switch tabs and
 `Escape` leaves the mode.
 
 ## Deploy
