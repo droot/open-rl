@@ -85,10 +85,11 @@ about 8B. H100s (80 GiB) take a 27B LoRA trainer and sampler on one device each,
      `openrl.weight_sync=full`.
 3. **Spread the sampler over several devices with tensor parallelism.** Set
    `openrl.sampler_device_count=N` (2 to 8) to shard one vLLM sampler across `N` GPUs or
-   TPU chips on one host via tensor parallelism (makes the model exclusive). For full
-   fine-tuning, `openrl.sampler_dtype=fp8` (blockwise FP8 on GPU; online FP8 on TPU) or
-   GPU-only `fp8_per_block` / `fp8_per_tensor` also lowers sampler weight precision; LoRA
-   samplers run in `bfloat16` only.
+   TPU chips on one host via tensor parallelism (makes the model exclusive; on TPU,
+   tensor-parallel sampling supports full fine-tuning only — LoRA on TPU requires
+   `sampler_device_count=1`). For full fine-tuning, `openrl.sampler_dtype=fp8` (blockwise
+   FP8 on GPU; online FP8 on TPU) or GPU-only `fp8_per_block` / `fp8_per_tensor` also
+   lowers sampler weight precision; LoRA samplers run in `bfloat16` only.
 
 What changes when you choose Automodel:
 

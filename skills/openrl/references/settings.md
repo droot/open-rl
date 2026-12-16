@@ -32,6 +32,11 @@ Settings travel in `user_metadata` or `TINKER_TAGS`. Highest precedence first:
 Values are strings on the wire: `"true"`, `"8"`. A bad value or an unknown key is a 400
 that names the setting and says what it should be.
 
+`openrl.trainer_gpus` is a deprecated alias for `openrl.trainer_device_count`. Set only
+one name: the server merges all metadata layers before checking the alias pair, so
+providing both names with different values (even across `TINKER_TAGS`, session, and model
+metadata) fails with HTTP 400 rather than using the higher-precedence layer.
+
 ```python
 client = tinker.ServiceClient(base_url=..., user_metadata={"openrl.fine_tuning_type": "full"})
 ```
@@ -47,5 +52,4 @@ Which settings a server accepts depends on how it runs workers: several are refu
 outside the Kubernetes deployment (`openrl.worker_launcher` in capabilities is not
 `scheduler`), and the 400 says so. The decision guide for bigger models, which turns
 on `openrl.exclusive`, `openrl.trainer_backend`, `openrl.trainer_device_count`, and
-`openrl.sampler_device_count`, is in `lifecycle.md`. `openrl.trainer_device_count` was
-named `openrl.trainer_gpus` before; servers still accept the old name as a deprecated alias.
+`openrl.sampler_device_count`, is in `lifecycle.md`.

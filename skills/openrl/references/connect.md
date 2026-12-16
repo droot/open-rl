@@ -38,7 +38,7 @@ Not part of the Tinker API; plain HTTP GET/POST with JSON.
 | Endpoint | Use |
 |---|---|
 | `GET /dashboard` | browser UI for cluster inventory, active runs, step metrics, and logs (served directly by the API server) |
-| `GET /api/v1/inspect/inventory`, `/runs`, `/runs/{run_id}/summary`, `/runs/{run_id}/steps`, `/sessions/{session_id}/summary`, `/activity`, `/logs`, `/query` | read-only cluster and run inspection APIs backing `/dashboard` (pass `openrl.client_log_id` in settings to correlate client logs in `/logs`) |
+| `GET /api/v1/inspect/inventory`, `/runs`, `/runs/{run_id}/summary`, `/runs/{run_id}/steps`, `/sessions/{session_id}/summary`, `/activity`, `/logs`, `/query` | read-only cluster and run inspection APIs backing `/dashboard`. For client logs via `/logs`, the server must configure `OPEN_RL_LOG_STORE`, client logs must be shipped with label `openrl_client=<id>` matching `openrl.client_log_id`, and requests must pass `run_id` and `pod=client` (otherwise `/logs` returns worker logs or reports the store unavailable; see `docs/configuration.md`) |
 | `GET /api/v1/openrl/models/{model_id}` | one model: `settings`, `session_live` (a session that created or restored this model is live; on shared workers other jobs' sessions do not count), `shares_workers`, `workers` (below), `workers_error` (set, with `workers` empty, when the server could not ask the cluster; the rest of the view is still valid), and `summary`, one line that says what to know first |
 | `POST /api/v1/delete_model` | `{"model_id": "..."}`; releases the model's workers now (an FFT or exclusive job) or frees its adapter (a shared LoRA runtime) |
 | `GET /openapi.json`, `/docs` | the full API |
@@ -56,5 +56,7 @@ A worker entry in the model view:
 
 The SDK's training client exposes the model id as `trainer.model_id`. The model view is
 scoped to one model: a model id is a random UUID the server minted for the client that
-created it, so knowing it is the capability, as for every Tinker call. For cluster-wide
-inventory, active runs, and logs, use `/dashboard` or `/api/v1/inspect/*`.
+created it. The ID is not an access control — any caller that can reach the API server can
+list run IDs from `/api/v1/inspect/runs` and pass one to `POST /api/v1/delete_model`.
+Restrict network access to the API server, and use `/dashboard` or `/api/v1/inspect/*`
+behind that restriction for cluster-wide inventory, active runs, and logs.

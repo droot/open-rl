@@ -11,7 +11,7 @@ wait out the normal duration, then ask the platform owner.
 | Symptom | Check | Fix | Tell the platform owner |
 |---|---|---|---|
 | No output for minutes after `create_model` or the first `sample` | the worker's `state`, `detail` and age in the model view, from another shell; the examples print the model id and the `curl` after `create_model` | wait while `waiting_for_placement` or `starting` and younger than the normal duration; a cold node needs 5 to 10 minutes more | nothing |
-| Worker `waiting_for_placement`, `detail` `Pending (NoCapacity: ...)` | the reason names what is missing: a node accepting the role, or a device with enough memory | for a trainer: a bigger pool via `openrl.exclusive=true`, `openrl.trainer_backend=automodel` with `openrl.trainer_device_count=N` (GPU LoRA), or `openrl.trainer_backend=torchtitan` with `openrl.trainer_device_count=N` (TPU FFT); for a sampler: a bigger device, `openrl.sampler_device_count=N` (tensor parallelism on one host), or a smaller model. Sizing in `lifecycle.md` | the reason text; which nodes should carry `openrl.io/enabled=true` and the role labels |
+| Worker `waiting_for_placement`, `detail` `Pending (NoCapacity: ...)` | the reason names what is missing: a node accepting the role, or a device with enough memory | for a trainer: a bigger pool via `openrl.exclusive=true`, `openrl.trainer_backend=automodel` with `openrl.trainer_device_count=N` (GPU LoRA), or `openrl.trainer_backend=torchtitan` with `openrl.trainer_device_count=N` (TPU FFT); for a sampler: a bigger device, `openrl.sampler_device_count=N` (tensor parallelism on one host; full fine-tuning only on TPU), or a smaller model. Sizing in `lifecycle.md` | the reason text; which nodes should carry `openrl.io/enabled=true` and the role labels |
 | Worker `waiting_for_placement`, `detail` `Pending (WaitingForCapacity)` | check `/dashboard` or `/api/v1/inspect/inventory` to see what holds the devices | wait; idle workers of other jobs are released about two minutes after their clients exit | how long you have waited; `kubectl -n openrl-system get workloads` shows who holds the devices |
 | Worker `waiting_for_placement`, `detail` `Pending (SchedulingGated: ...)` | Kueue gang admission is waiting for quota in the configured LocalQueue / ClusterQueue | wait for queue quota to free up, or reduce device count; note TPU workloads are not managed by Kueue | queue name from `detail`; `kubectl -n openrl-system get workloads.kueue.x-k8s.io` and ClusterQueue quota |
 | `starting` for over 10 minutes with `detail` `Placing (PodCreated) on <node>` | `age_seconds`; the view cannot tell an image pull from a pod that cannot start | wait to 15 minutes; a cold node pulls a multi-GiB image and mounts the shared volume | the entry's `node` and `workload`; `kubectl -n openrl-system describe pod` on the worker pod shows `ImagePullBackOff` or a mount error |
@@ -32,8 +32,10 @@ wait out the normal duration, then ask the platform owner.
 ## Where the server-side evidence is, for the platform owner
 
 - Dashboard & inspection API: `/dashboard` and `/api/v1/inspect/*` (`inventory`, `runs`,
-  `steps`, `logs`, `activity`). Pass `openrl.client_log_id=<id>` so `/api/v1/inspect/logs`
-  can correlate client logs.
+  `steps`, `logs`, `activity`). For client logs in `/api/v1/inspect/logs`, configure
+  `OPEN_RL_LOG_STORE` on the server, ship client logs with label `openrl_client=<id>`
+  matching `openrl.client_log_id`, and query `/logs` with `run_id` and `pod=client`
+  (see `docs/configuration.md`).
 - API server: `kubectl -n openrl-system logs deploy/open-rl-api-server`. Worker release
   lines read `No live session uses <owner>; tearing its workers down`.
 - Workers: pods named `orw-<workload>`, deleted on release, so a post-mortem needs the
