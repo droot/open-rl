@@ -48,6 +48,16 @@ export PATH=$PATH:$HOME/.local/bin && make fmt
 ```
 *Note: Keep `import ...` statements at the module top-level where possible and verify lines stay within the 150-character limit to ensure CI checks pass under `ruff check`.*
 
+### Keeping the Client Skill in Sync (`Rule`)
+Whenever a change adds, removes, renames, or alters any client-facing behavior, **update `skills/openrl/SKILL.md` and the relevant files under `skills/openrl/references/` in the same PR**:
+- **User settings (`openrl.*` via `user_metadata` or `TINKER_TAGS`)**: Whenever you modify `Settings` (`OpenRLSettings`) in `src/server/api_server.py` — including new settings, renamed aliases, changed defaults/enums, or validation rules — update both the Pydantic `Field(description=...)` text and the affected guidance in `skills/openrl/` (`SKILL.md`, `references/settings.md`, `references/lifecycle.md`, `references/runbook.md`).
+- **Endpoints, lifecycle, scaling, and errors**: Update `skills/openrl/references/` when changing OpenRL-only HTTP endpoints (`/dashboard`, `/api/v1/inspect/*`, `/api/v1/openrl/*`, `/api/v1/get_server_capabilities`), worker placement/sizing/scaling behavior (e.g., multi-device trainers/samplers, TPU, Kueue), supported Tinker SDK methods or version pins (`examples/pyproject.toml`, `docs/tinker-client-compatibility.md`), or client-facing error messages.
+- **No duplicated settings table**: Do **not** add a markdown table of `openrl.*` settings to `skills/openrl/references/settings.md`. The live OpenAPI schema (`components.schemas.OpenRLSettings`) is the single source of truth; `tests/test_skill_docs.py` enforces this invariant.
+- **Verify before committing**:
+```bash
+uv run --frozen --extra cpu --extra cluster --extra dev pytest tests/test_skill_docs.py
+```
+
 ### Running the Standard Unit Test Suite
 To run the fast CPU unit test suite directly with `uv` and `pytest` (or via `make test`, which runs the same command):
 ```bash
