@@ -44,7 +44,8 @@ a Job is matched to its run.
   as an explainer.
 - **Fleet.** A headline (how many jobs share how many GPUs), counts (running,
   the queue while anything waits, done, steps done), the job table, and the
-  pool: a box per node with one row per GPU and one chip per job a worker
+  pool: one row per GPU (grouped per multi-GPU node, or per model across
+  single-GPU hosts) and one chip per job a worker
   serves, so the jobs on a shared LoRA runtime show one by one like full
   fine-tuning workers. A chip is lit while that job's work is on the GPU (a
   time-slicer turn, or the job's ops on a shared runtime) and outlined while

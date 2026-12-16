@@ -223,7 +223,7 @@
       b.onclick = () => { spec.innerHTML = ''; P[name].jobs.forEach(j => addRow({ seed:1, ...j })); renderRecipe(); };
       $('#presets').appendChild(b);
     }
-    spec.innerHTML = ''; P['mixed-18'].jobs.forEach(j => addRow({ seed:1, ...j }));
+    spec.innerHTML = ''; const def = P['mixed-18'] || Object.values(P)[0]; if (def) def.jobs.forEach(j => addRow({ seed:1, ...j }));
     recipe = R.recipe || null; renderRecipe();
   });
 
@@ -527,11 +527,24 @@
     });
     ctx.restore();
     if (list.length > 20) text(ctx, `+${list.length-20} more`, tx, ty + 48 + 20*rh, 20, T.faint);
-    // the pool: one box per node, one row per GPU, one chip per job a worker serves. A chip is lit while that job's work
-    // is on the GPU (its worker's time-slicer turn, or its runs' ops on a shared LoRA runtime) and outlined while it waits.
-    const groups = [];
-    devices.forEach(d => { let g = groups.find(g => g.node === d.node); if (!g) groups.push(g = { node: d.node, gpus: [] }); g.gpus.push(d); });
+    // the pool: one box per multi-GPU node (or per model across 1-GPU hosts), one row per GPU, one chip per job a
+    // worker serves. A chip is lit while that job's work is on the GPU and outlined while it waits.
+    const byNode = [];
+    devices.forEach(d => { let g = byNode.find(g => g.node === d.node); if (!g) byNode.push(g = { node: d.node, gpus: [] }); g.gpus.push(d); });
+    const groups = [], singleByModel = new Map(), multiNode = byNode.length > 1;
+    byNode.forEach(g => {
+      if (g.gpus.length === 1 && multiNode) {
+        const m = g.gpus[0].model;
+        if (!singleByModel.has(m)) { const box = { model: m, gpus: [], perHost: true }; singleByModel.set(m, box); groups.push(box); }
+        singleByModel.get(m).gpus.push(g.gpus[0]);
+      } else groups.push({ node: g.node, nodeTag: g.gpus[0].nodeTag, model: g.gpus[0].model, gpus: g.gpus, perHost: false });
+    });
     text(ctx, 'accelerator pool', PX, ty, 20, T.faint, 'left', 600);
+    // the key: one look per state, in neutral colours, since a chip's hue already says LoRA or full fine-tuning
+    { let kx = PX + PW; ctx.font = `500 15px ${SANS}`;
+      [['idle', mix(T.tile, T.soft, 0.18), null], ['waiting for the GPU', mix(T.tile, T.soft, 0.18), T.wait], ['computing', T.soft, null]].forEach(([word, fill, ring]) => {
+        text(ctx, word, kx, ty, 15, T.faint, 'right'); kx -= ctx.measureText(word).width + 22;
+        rr(ctx, kx, ty - 7, 14, 14, 3); ctx.fillStyle = fill; ctx.fill(); if (ring) { ctx.lineWidth = 2; ctx.strokeStyle = ring; ctx.stroke(); } kx -= 18; }); }
     const rowH = clamp((450 - groups.length * 48) / Math.max(1, devices.length), 30, 50), fsC = rowH >= 44 ? 16 : 14;
     const pad = n => String(n).padStart(2, '0');
     // pass 1: the chips each GPU row holds
@@ -567,14 +580,12 @@
     groups.forEach(g => {
       const full = g.gpus.every(d => fits(rowsOf.get(d.id)));
       const bh = 44 + g.gpus.length * rowH + 6;
+      const boxTitle = g.perHost
+        ? (g.gpus.length > 1 ? `${g.gpus.length} × ${g.model}  (${g.gpus.length} nodes)` : `1 × ${g.model}  ·  ${g.gpus[0].nodeTag}`)
+        : `${g.gpus.length} × ${g.model}${multiNode ? `  ·  ${g.nodeTag}` : ''}`;
       rr(ctx, PX, by, PW, bh, 14); ctx.lineWidth = 1.5; ctx.strokeStyle = T.line; ctx.stroke();
-      text(ctx, `${g.gpus.length} × ${g.gpus[0].model}`, PX + 18, by + 24, 18, T.soft, 'left', 600);
-      if (!full) { ctx.font = `600 18px ${SANS}`; text(ctx, 'T trainer   S sampler', PX + 18 + ctx.measureText(`${g.gpus.length} × ${g.gpus[0].model}`).width + 28, by + 24, 15, T.faint); }
-      // the key: one look per state, in neutral colours, since a chip's hue already says LoRA or full fine-tuning
-      { let kx = PX + PW - 18; ctx.font = `500 15px ${SANS}`;
-        [['idle', mix(T.tile, T.soft, 0.18), null], ['waiting for the GPU', mix(T.tile, T.soft, 0.18), T.wait], ['computing', T.soft, null]].forEach(([word, fill, ring]) => {
-          text(ctx, word, kx, by + 24, 15, T.faint, 'right'); kx -= ctx.measureText(word).width + 22;
-          rr(ctx, kx, by + 17, 14, 14, 3); ctx.fillStyle = fill; ctx.fill(); if (ring) { ctx.lineWidth = 2; ctx.strokeStyle = ring; ctx.stroke(); } kx -= 18; }); }
+      text(ctx, boxTitle, PX + 18, by + 24, 18, T.soft, 'left', 600);
+      if (!full) { ctx.font = `600 18px ${SANS}`; text(ctx, 'T trainer   S sampler', PX + 18 + ctx.measureText(boxTitle).width + 28, by + 24, 15, T.faint); }
       g.gpus.forEach((d, k) => {
         const x = PX + 10, y = by + 44 + k * rowH, w = PW - 20, h = rowH - 6, entries = rowsOf.get(d.id);
         hits.push({ kind: 'gpu', id: d.id, x, y, w, h });
@@ -582,7 +593,7 @@
         if (on) MO.v.set('tile-acc:' + d.id, entries.some(e => e.isLora) ? 1 : 0);   // the colour it had stays while it fades out
         const acc = (MO.v.get('tile-acc:' + d.id) ?? 0) ? T.lora : T.fft, ok = approach('tile-on:' + d.id, on ? 1 : 0, 0.1, 0);
         rr(ctx, x, y, w, h, 8); ctx.fillStyle = mix(T.tile, T.tileOn, ok); ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = mix(T.line, acc, ok); ctx.stroke();
-        mono(ctx, d.name || `gpu-${k}`, x + 14, y + h / 2, fsC, T.faint);
+        mono(ctx, fit(ctx, g.perHost ? d.nodeTag : (d.name || `gpu-${k}`), 66, fsC), x + 14, y + h / 2, fsC, T.faint);
         if (ok < 0.5) { ctx.save(); ctx.globalAlpha = 1 - ok * 2; text(ctx, 'idle', x + w - 14, y + h / 2, 15, T.faint, 'right'); ctx.restore(); }
         const shown = entries.slice(0, entries.length > MAXC ? MAXC - 1 : MAXC), cx0 = x + 84, cx1 = x + w - 8 - (entries.length > shown.length ? 40 : 0);
         const slot = shown.length ? (cx1 - cx0 - gapC * (shown.length - 1)) / shown.length : 0, chH = h - 10;
@@ -672,7 +683,24 @@
   // Every GPU the inventory knows, for looking a placement's GPU up by name (an old sweep may have run on a node since
   // taken out of OpenRL). poolDevices() is the pool the Fleet tab draws: only nodes labelled openrl.io/enabled, the ones
   // the scheduler places workers on, or every GPU node when none is labelled.
-  function devicesList() { return (((inventory||{}).cluster||{}).nodes||[]).flatMap(n => (n.gpus||[]).map(g => ({ id: g.uuid, name: g.name, model: (g.product || 'GPU').replace(/^NVIDIA /, ''), memory: g.memory, node: n.name, enabled: !!n.openrl_enabled }))); }
+  function nodeTags(names) {
+    const last = names.map(n => n.split('-').pop());
+    if (new Set(last).size === names.length && last.every(s => /[a-z]/i.test(s))) return new Map(names.map((n, i) => [n, last[i]]));
+    const parts = names.map(n => n.split('-'));
+    let pre = 0; while (parts.length > 1 && pre < parts[0].length - 1 && parts.every(p => p[pre] === parts[0][pre])) pre++;
+    if (pre > 0 && parts.every(p => /^\d+$/.test(p.slice(pre).join('-')))) pre--;
+    return new Map(names.map((n, i) => [n, parts[i].slice(pre).join('-') || n]));
+  }
+  function devicesList() {
+    const nodes = (((inventory||{}).cluster||{}).nodes||[]).filter(n => (n.gpus||[]).length);
+    const pool = nodes.some(n => n.openrl_enabled) ? nodes.filter(n => n.openrl_enabled) : nodes;
+    const multi = pool.length > 1, tags = nodeTags(nodes.map(n => n.name));
+    return nodes.flatMap(n => (n.gpus||[]).map(g => {
+      const name = g.name || 'gpu', tag = tags.get(n.name) || n.name;
+      const label = !multi ? name : n.gpus.length === 1 ? tag : `${tag}/${name}`;
+      return { id: g.uuid, name, label, nodeTag: tag, model: (g.product || 'GPU').replace(/^NVIDIA /, ''), memory: g.memory, node: n.name, enabled: !!n.openrl_enabled };
+    }));
+  }
   function poolDevices() { const all = devicesList(); return all.some(d => d.enabled) ? all.filter(d => d.enabled) : all; }
   function openTimeline(kind, id, opts = {}) { viewColors.clear(); tl.kind = kind; tl.id = id; tl.lanes = []; tl.others = []; tl.fetchedAt = 0; $('#tl-others-wrap').style.display = kind === 'job' ? '' : 'none';
     // a finished job is framed by its own lifetime, so a historic job shows its data instead of an empty live window
@@ -681,8 +709,8 @@
   gpuSel.onchange = () => gpuSel.value && openTimeline('gpu', gpuSel.value);
   jobSel.onchange = () => jobSel.value && openTimeline('job', jobSel.value);
   function refreshSelectors() {
-    const devs = poolDevices(), cur = gpuSel.value;
-    if (gpuSel.options.length !== devs.length + 1) { gpuSel.innerHTML = '<option value="">—</option>' + devs.map(d => `<option value="${d.id}">${d.name}</option>`).join(''); gpuSel.value = cur; }
+    const devs = poolDevices(), cur = gpuSel.value, wantD = devs.map(d => d.id + ':' + d.label).join('|');
+    if (gpuSel.dataset.want !== wantD) { gpuSel.dataset.want = wantD; gpuSel.innerHTML = '<option value="">—</option>' + devs.map(d => `<option value="${d.id}">${d.label}</option>`).join(''); gpuSel.value = cur; }
     const curJ = jobSel.value, want = jobsList.map(j => j.name).join('|');
     if (jobSel.dataset.want !== want) { jobSel.dataset.want = want; jobSel.innerHTML = '<option value="">—</option>' + jobsList.map(j => `<option value="${j.name}">${j.run} · ${String(jobIndex.get(j.name)).padStart(2,'0')} ${short(j.model)} ${j.kind}</option>`).join(''); jobSel.value = curJ; }
   }
@@ -775,7 +803,7 @@
       const segs = lanesL.flatMap((p, i) => !p.exact && Object.keys(p.active||{}).length ? runSegs(p)
         : (p.busy||[]).map(([a, b]) => ({ a, b, color: laneColor(p, i), key: laneTitle(p), model: short((laneJob(p)||{}).model || (p.label||'').split(' · ')[0]), lane: p })));
       const claims = lanesL.map((p, i) => ({ a: p.start, b: p.ended ? p.end : null, color: laneColor(p, i), key: laneTitle(p), lane: p }));
-      return [{ label: dev ? dev.name : tl.id.slice(0, 12), sub: dev ? dev.model : '', segs, claims }];
+      return [{ label: dev ? dev.label : tl.id.slice(0, 12), sub: dev ? dev.model : '', segs, claims }];
     }
     const byDev = {};
     lanesL.forEach(p => { const key = (p.gpu_uuids||[]).join(',') || 'unplaced'; (byDev[key] = byDev[key] || []).push(p); });
@@ -784,7 +812,7 @@
       const j = jobsList.find(j => j.name === tl.id), mine = r => j && r === j.run_id;
       const sharedOthers = othersBox.checked ? ps.flatMap(p => runSegs(p, r => !mine(r)).map(sg => ({ ...sg, other: true }))) : [];
       const others = sharedOthers.concat((othersBox.checked ? othersL : []).filter(p => (p.gpu_uuids||[]).includes(key)).flatMap((p, i) => (!p.exact && Object.keys(p.active||{}).length ? runSegs(p, r => !mine(r)) : (p.busy||[]).map(([a, b]) => ({ a, b, color: laneColor(p, i), key: laneTitle(p), model: short((laneJob(p)||{}).model || (p.label||'').split(' · ')[0]), lane: p }))).map(sg => ({ ...sg, other: true }))));
-      return { label: d ? d.name : (key === 'unplaced' ? 'in the queue' : key.slice(0, 8)), sub: [...new Set(ps.map(name))].sort().join(' + '),
+      return { label: d ? d.label : (key === 'unplaced' ? 'in the queue' : key.slice(0, 8)), sub: [...new Set(ps.map(name))].sort().join(' + '),
         segs: ps.flatMap(p => !p.exact && (p.active||{})[j && j.run_id] ? runSegs(p, mine).map(sg => ({ ...sg, color: color(p), key: name(p) })) : (p.busy||[]).map(([a, b]) => ({ a, b, color: color(p), key: name(p), model: short((laneJob(p)||{}).model || ''), lane: p }))),
         others,
         claims: ps.map(p => ({ a: p.start, b: p.ended ? p.end : null, color: color(p), key: name(p), lane: p })) }; });
@@ -798,7 +826,7 @@
     const now = Date.now()/1000, t0 = tl.sel ? tl.sel.a : endSpan ? endSpan[0] : windowStart(), t1 = tl.sel ? tl.sel.b : endSpan ? endSpan[1] : now, L = TLX.L, R = TLX.R, X = t => L + (R - L) * clamp((t - t0) / (t1 - t0));
     tl.view = [t0, t1];
     const dev = tl.kind === 'gpu' ? devicesList().find(d => d.id === tl.id) : null, job = tl.kind === 'job' ? jobsList.find(j => j.name === tl.id) : null;
-    const title = dev ? `${dev.name}  ·  ${dev.model}` : job ? `${tag(job)}  ${short(job.model)}  ${job.kind === 'lora' ? 'LoRA' : 'full fine-tuning'}` : '';
+    const title = dev ? `${dev.label}  ·  ${dev.model}` : job ? `${tag(job)}  ${short(job.model)}  ${job.kind === 'lora' ? 'LoRA' : 'full fine-tuning'}` : '';
     text(ctx, title, 72, 72, 36, T.ink, 'left', 700);
     if (job) { ctx.font = `700 36px ${SANS}`; const tw = ctx.measureText(title).width, x1 = 72 + tw + 40, x2 = x1 + 150;
       mono(ctx, 'weights →', x1, 74, 20, T.api); mono(ctx, 'metrics →', x2, 74, 20, T.api);
@@ -821,7 +849,7 @@
       const yOf = v => base - v * (trackH - 20);
       geo.push({ track, y1: yOf(1) - 10, y0: yOf(0) + 8 });
       // labels: name, kind, and the 1 / 0 marks
-      mono(ctx, track.label, 72, yOf(0.5) - 10, 22, T.ink, 'left', 700); if (track.sub) mono(ctx, fit(ctx, track.sub, 200, 15), 72, yOf(0.5) + 14, 15, T.faint);
+      mono(ctx, fit(ctx, track.label, 200, 22, 700), 72, yOf(0.5) - 10, 22, T.ink, 'left', 700); if (track.sub) mono(ctx, fit(ctx, track.sub, 200, 15), 72, yOf(0.5) + 14, 15, T.faint);
       mono(ctx, '1', L - 14, yOf(1), 14, T.faint, 'right'); mono(ctx, '0', L - 14, yOf(0), 14, T.faint, 'right');
       // claimed but not in a turn: a thin dim band at the base, so an idle holder is visible without lifting the line
       track.claims.forEach(c => { const a = Math.max(c.a, t0), b = Math.min(c.b ?? t1, t1); if (b <= a) return; ctx.fillStyle = c.color; ctx.globalAlpha = 0.14; ctx.fillRect(X(a), yOf(0) - 6, X(b) - X(a), 6); ctx.globalAlpha = 1; });
@@ -1195,7 +1223,7 @@
       if (demo) { mono(ctx, role === 'sampler' ? 'one GPU' : 'one GPU', x + 32, y, 22, T.faint); }
       else if (!lane) { mono(ctx, st === 'waiting' ? 'waiting for a GPU' : 'being placed…', x + 32, y, 22, T.wait); }
       else { const d = dev(lane); mono(ctx, fit(ctx, (lane.pod || '').replace(/^orw-/, ''), BW - 64, 18), x + 32, y, 18, T.faint);
-        mono(ctx, d ? `${d.name}  ·  ${d.model.replace(' HBM3', '')}` : 'GPU', x + 32, y + 36, 24, T.ink, 'left', 700);
+        mono(ctx, d ? `${d.label}  ·  ${d.model.replace(' HBM3', '')}` : 'GPU', x + 32, y + 36, 24, T.ink, 'left', 700);
         const n = neighbours(lane), k = liveJobs(lane);
         const share = j.kind === 'lora' ? (k > 1 ? (role === 'sampler' ? `one vLLM serves ${k} LoRA jobs at once` : `one trainer takes turns for ${k} LoRA jobs`) : (role === 'sampler' ? 'one vLLM for every LoRA job on this model' : 'one trainer for every LoRA job on this model')) : n ? `shares the GPU with ${n} other worker${n === 1 ? '' : 's'}, in turns` : 'has the GPU to itself';
         text(ctx, share, x + 32, y + 74, 19, T.soft); }
