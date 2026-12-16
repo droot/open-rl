@@ -11,8 +11,8 @@ OpenRL release: dev
 OpenRL (github.com/openrl-dev/openrl) serves the Tinker API on a Kubernetes
 cluster your platform team runs. Any `tinker` SDK client or `tinker-cookbook`
 recipe works against it; your training loop runs on your machine and the
-GPUs do the work on the cluster. Facts here were verified on v0.0.6 plus the
-model view added by design 016, on 2026-10-12. The line above is replaced
+accelerators do the work on the cluster. Facts here were verified against
+`main` (post-v0.0.9, `30b5955`) on 2026-12-16. The line above is replaced
 with the release tag when the skill ships with a release.
 
 ## This skill and the tinker-cookbook skills
@@ -42,11 +42,12 @@ following cookbook advice about API keys, model choice, checkpoints or
 | Endpoint in the cluster | `http://open-rl-api-server-service.openrl-system.svc.cluster.local:23500` |
 | Auth | None. The SDK insists on a key: `TINKER_API_KEY=tml-dummy-key`. |
 | Is it up, which release | `GET /api/v1/healthz`; `GET /api/v1/get_server_capabilities` -> `openrl.version`, `openrl.worker_launcher`, `openrl.fft_enabled`, `openrl.settings_schema_url` |
-| What is my run doing | `GET /api/v1/openrl/models/<model_id>`: the model's workers, each with a `state` (`waiting_for_placement`, `starting`, `ready`, `failed`, `stopped`) and a human-readable `detail`; whether its session is live; a one-line `summary`. The model id is `trainer.model_id`. Before you have one, or for the whole cluster, only `kubectl -n openrl-system get workloads` (needs cluster access). |
+| What is my run doing | `GET /api/v1/openrl/models/<model_id>`: the model's workers, each with a `state` (`waiting_for_placement`, `starting`, `ready`, `failed`, `stopped`) and a human-readable `detail`; whether its session is live; a one-line `summary`. The model id is `trainer.model_id`. For cluster-wide inventory, runs, steps, and logs, open `/dashboard` or query `/api/v1/inspect/*` (see `references/connect.md`), or use `kubectl -n openrl-system get workloads` if you have cluster access. |
 | One-command check | `uv --project examples run openrl-doctor` from a clone, or `python -m common.openrl_doctor` in the client image |
 | Base models | Any Hugging Face model id. `supported_models` lists only the configured default. First use of a model downloads it on the cluster. |
 | LoRA or full fine-tuning | `openrl.fine_tuning_type=lora` (default) or `full`; full needs `openrl.fft_enabled: true` in capabilities |
-| A model too big for one GPU | first a bigger device with `openrl.exclusive=true`; then `openrl.trainer_backend=automodel` with `openrl.trainer_device_count=N` to shard the trainer across `N` GPUs on one node (LoRA only). The sampler always needs one device that fits the model. Sizing rules in `references/lifecycle.md` |
+| Accelerators & precision | `openrl.trainer_accel_prefs` / `openrl.sampler_accel_prefs` (`gpu`, default, or `tpu`). For FFT precision: `openrl.sampler_dtype` (`bfloat16`, `float32`, `fp8`, `fp8_per_block`, `fp8_per_tensor`; LoRA samplers are `bfloat16` only) and `openrl.master_dtype=float32` (FP32 master weights & AdamW moments). |
+| A model too big for one device | first a bigger device with `openrl.exclusive=true`; then shard the trainer across `N` devices on one host with `openrl.trainer_device_count=N` (`openrl.trainer_backend=automodel` for GPU LoRA, or `openrl.trainer_backend=torchtitan` for TPU FFT); for sampling, shard vLLM across `N` devices on one host via tensor parallelism with `openrl.sampler_device_count=N` (makes the model exclusive). Sizing rules in `references/lifecycle.md`. |
 | Settings | the server's OpenAPI document, `components.schemas.OpenRLSettings` (`/openapi.json`, rendered at `/docs`); `references/settings.md` says how to read and pass them. Pass as `user_metadata` or `TINKER_TAGS=openrl.key=value` |
 | Keep the run alive | Keep the client process and the port-forward up. Session TTL is 120 s; workers are released about 2 minutes after the last heartbeat. |
 | Release workers now | `POST /api/v1/delete_model {"model_id": ...}` (not in the SDK) |
@@ -58,8 +59,9 @@ following cookbook advice about API keys, model choice, checkpoints or
    model view.
 2. **Pick the settings.** Read them from the server: `curl -s $OPENRL/openapi.json | jq
    .components.schemas.OpenRLSettings`; `references/settings.md` says how to read and pass
-   them. Most runs need none. Full fine-tuning, exclusive GPUs, more sampler replicas and the
-   Automodel trainer are settings, not code.
+   them. Most runs need none. Full fine-tuning, exclusive devices, TPU placement, FP8/FP32
+   precision (`sampler_dtype`, `master_dtype`), multi-device trainers (`automodel`,
+   `torchtitan`) and tensor-parallel samplers (`sampler_device_count`) are settings, not code.
 3. **Write or run the loop with the cookbook skills.** `examples/tiny/tiny_sft.py` and
    `tiny_rl.py` in the repository are complete minimal loops; cookbook recipes run unchanged
    with `base_url=` pointing at the server. `references/cookbook.md` says what to ignore in

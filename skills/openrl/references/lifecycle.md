@@ -1,6 +1,6 @@
 # Workers and their lifecycle
 
-Numbers are from a GKE cluster with L4 and H100 nodes on 2026-10-12, with the worker
+Numbers are from a GKE cluster with L4, H100, and TPU nodes, with the worker
 image already on the nodes and the model already in the shared cache. A cold node adds
 an image pull (the worker image is several GiB) and a model download.
 
@@ -10,7 +10,7 @@ an image pull (the worker image is several GiB) and a model download.
 |---|---|---|
 | `create_lora_training_client` (LoRA, default) | one trainer for the base model, Workload `lora-<base>-<hash>-0-trainer` | every other LoRA job on the same base model; each job is one adapter in it |
 | first `sample` or `save_weights_and_get_sampling_client`, or already at `create_lora_training_client` with `openrl.recipe=rl` | one sampler, `lora-<base>-<hash>-0-sampler` (plus `-1`, `-2`... up to the largest `openrl.sampler_replicas` any job asked for), behind a CPU dispatcher pod | same |
-| `create_lora_training_client` with `openrl.fine_tuning_type=full`, or `openrl.exclusive=true`, or `openrl.trainer_device_count>1` | a trainer of its own, `fft-<model_id>-trainer`, and later `fft-<model_id>-sampler` | nothing; full fine-tuning workers take turns on a GPU with other jobs' workers unless exclusive |
+| `create_lora_training_client` with `openrl.fine_tuning_type=full`, `openrl.exclusive=true`, `openrl.trainer_device_count>1`, `openrl.sampler_device_count>1`, or `openrl.trainer_backend=torchtitan` | a trainer of its own, `fft-<model_id>-trainer` (or `lora-<model_id>-0-trainer` when exclusive LoRA), and later a dedicated sampler | nothing; full fine-tuning workers take turns on a GPU with other jobs' workers unless exclusive |
 
 The workers that serve one job appear together in the job's model view,
 `GET /api/v1/openrl/models/{model_id}`.
@@ -27,7 +27,7 @@ pod available, since no sample is sent without it.
 
 | State | Meaning | What `detail` says | Normal duration |
 |---|---|---|---|
-| `waiting_for_placement` | no accelerator assigned yet | `Pending (NoCapacity: ...)`: nothing in the cluster fits; `Pending (WaitingForCapacity)`: something fits but is busy | seconds; longer only when the cluster is full |
+| `waiting_for_placement` | no accelerator assigned yet | `Pending (NoCapacity: ...)`: nothing in the cluster fits; `Pending (WaitingForCapacity)`: something fits but is busy; `Pending (SchedulingGated: ...)`: queued in Kueue (`OPEN_RL_KUEUE_QUEUE`) waiting for all-or-nothing gang admission | seconds; longer only when the cluster or queue is full |
 | `starting` | placed on a node; pulling the image, mounting volumes, or loading the model | `Placing (PodCreated) on <node>` is the image pull and volume mount; `Running ..., loading the model` is the trainer loading the base model or vLLM starting | under a minute on a warm node; 5 to 10 minutes on a cold node. Trainer: `ready` about 2 minutes after `create_model`; sampler: 3 to 4 minutes more while vLLM starts |
 | `ready` | serving requests: the worker has its model loaded and is draining its queue | node name | |
 | `failed` | the process exited with an error, or the request cannot be satisfied | the scheduler's reason, for example `Failed (PodFailed)`. A container that cannot pull its image or crash-loops is not reported as failed yet; it stays `starting` or `ready` past the normal duration (a crash-looping sampler is `starting` with the reason in `detail`), see the runbook | |
@@ -45,41 +45,50 @@ So, from a laptop against a warm cluster: about 2 minutes to the first loss line
 4 more minutes to the first sample. A second run on the same base model within two minutes
 of the first finds both workers up and starts in seconds.
 
-## Bigger models: when one GPU is not enough
+## Bigger models: when one device is not enough
 
 The server sizes every worker from the model's parameter count before it asks the
-scheduler for a device, and refuses with `Pending (NoCapacity: ...)` when nothing fits. Use
+scheduler for devices, and refuses with `Pending (NoCapacity: ...)` when nothing fits. Use
 the same arithmetic before you choose a model or a setting:
 
 | Worker | Device memory it asks for | Example: 8B | Example: 27B |
 |---|---|---|---|
 | LoRA trainer (default) | 2 bytes per parameter + 4 GiB | about 19 GiB | about 54 GiB |
-| full fine-tuning trainer | 8 bytes per parameter + 4 GiB | about 65 GiB | about 205 GiB |
-| sampler (vLLM, always one device) | 2 bytes per parameter + KV cache for eight max-length requests + about 2 GiB; LoRA adds about 1 GiB plus 0.25 bytes per parameter | about 30 GiB | about 62 GiB |
+| full fine-tuning trainer | 8 bytes per parameter + 4 GiB (+ 8 bytes/param on device and host with `openrl.master_dtype=float32`) | about 65 GiB | about 205 GiB |
+| sampler (vLLM, split across `openrl.sampler_device_count` devices) | (2 bytes per parameter + KV cache for eight max-length requests + LoRA slots) / `sampler_device_count` + overhead | about 30 GiB (1 device) | about 62 GiB (1 device) |
 
 A model the server does not know is sized as 8B, so the request is never too small.
 On a cluster of L4s (22 GiB per device) that puts the ceiling for the default trainer at
 about 8B. H100s (80 GiB) take a 27B LoRA trainer and sampler on one device each, and an
-8B full fine-tuning trainer; a 27B full fine-tuning trainer fits no single device, and
-full fine-tuning cannot span devices.
+8B full fine-tuning trainer; a 27B full fine-tuning trainer fits no single GPU.
 
 **Decision order for a bigger model:**
 
 1. **Prefer a bigger device.** `openrl.exclusive=true` gives the job its own trainer and
    sampler. If the cluster has a larger pool, the scheduler places them where they fit;
-   nothing else changes. Ask the platform owner which pools exist; the endpoint does not
-   list them yet.
-2. **Then spread the trainer over several GPUs.** When no single device holds the
-   trainer, set `openrl.trainer_backend=automodel` and `openrl.trainer_device_count=N` (2 to 8).
-   The Automodel trainer shards the model with FSDP2 across `N` GPUs on one node, so each
-   device needs only its share: a 27B LoRA trainer over four GPUs asks for about 14 GiB
-   each, which fits an L4. Multi-GPU is LoRA only, needs the Kubernetes deployment, and
-   makes the job exclusive. For long sequences, `openrl.trainer_cp=C` makes `C` of those
-   GPUs share each sequence as context parallelism, with the rest data parallel; `C` must
-   divide `N`.
-3. **The sampler still has to fit one device.** Nothing spreads it. A model whose bf16
-   weights plus KV cache exceed the largest device cannot be sampled, so it cannot do RL
-   or sample after SFT on that cluster.
+   nothing else changes. Check `/dashboard` or ask the platform owner which pools exist.
+   On clusters with Kueue enabled (`OPEN_RL_KUEUE_QUEUE`), exclusive GPU workloads submit
+   to Kueue as a gang and wait in `Pending (SchedulingGated: ...)` until all devices in
+   the gang can be admitted together.
+2. **Spread the trainer over several devices on one host.**
+   - **GPU LoRA:** set `openrl.trainer_backend=automodel` and `openrl.trainer_device_count=N`
+     (2 to 8). The Automodel trainer shards the model with FSDP2 across `N` GPUs on one
+     node, so each device needs only its share: a 27B LoRA trainer over four GPUs asks for
+     about 14 GiB each, which fits an L4. For long sequences, `openrl.trainer_cp=C` makes
+     `C` of those GPUs share each sequence as context parallelism, with the rest data
+     parallel; `C` must divide `N`.
+   - **TPU full fine-tuning:** set `openrl.fine_tuning_type=full`,
+     `openrl.trainer_accel_prefs=tpu`, `openrl.trainer_backend=torchtitan`, and
+     `openrl.trainer_device_count=N` (2 to 8) to shard FFT across `N` TPU chips on a single
+     host. Multi-device training needs the Kubernetes deployment and makes the job
+     exclusive; TPU samplers and `torchtitan` trainers automatically use
+     `openrl.weight_sync=full`.
+3. **Spread the sampler over several devices with tensor parallelism.** Set
+   `openrl.sampler_device_count=N` (2 to 8) to shard one vLLM sampler across `N` GPUs or
+   TPU chips on one host via tensor parallelism (makes the model exclusive). For full
+   fine-tuning, `openrl.sampler_dtype=fp8` (blockwise FP8 on GPU; online FP8 on TPU) or
+   GPU-only `fp8_per_block` / `fp8_per_tensor` also lowers sampler weight precision; LoRA
+   samplers run in `bfloat16` only.
 
 What changes when you choose Automodel:
 

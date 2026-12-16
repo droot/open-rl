@@ -21,19 +21,31 @@ curl -s $OPENRL/openapi.json | jq '.components.schemas.OpenRLSettings.properties
 
 ## Passing settings
 
-Settings travel in `user_metadata`, on `create_session` (for every model in the session)
-or on `create_model` (for that model; overrides the session), or in the client's
-environment as `TINKER_TAGS=openrl.key=value,openrl.other=value`. Values are strings on
-the wire: `"true"`, `"8"`. A bad value or an unknown key is a 400 that names the setting
-and says what it should be.
+Settings travel in `user_metadata` or `TINKER_TAGS`. Highest precedence first:
+
+1. Model `user_metadata` on `create_model` (overrides the session for that model).
+2. Session `user_metadata` on `create_session` (applies to every model in the session).
+3. Client environment `TINKER_TAGS=openrl.key=value,openrl.other=value` (for scripts that
+   cannot pass `user_metadata`; the SDK splits `TINKER_TAGS` on commas, so values cannot
+   contain commas).
+
+Values are strings on the wire: `"true"`, `"8"`. A bad value or an unknown key is a 400
+that names the setting and says what it should be.
 
 ```python
 client = tinker.ServiceClient(base_url=..., user_metadata={"openrl.fine_tuning_type": "full"})
 ```
 
+Common areas in `OpenRLSettings` (check the live schema for exact names, bounds, and enums):
+fine-tuning mode and FFT controls (`fine_tuning_type`, `weight_sync`, `fft_seed`, `fft_cpu_offload`),
+precision (`sampler_dtype`, `master_dtype`), accelerator selection (`trainer_accel_prefs`,
+`sampler_accel_prefs`), multi-device scaling (`exclusive`, `trainer_backend`,
+`trainer_device_count`, `trainer_cp`, `sampler_device_count`, `sampler_replicas`),
+launch overlap (`recipe`), and log correlation (`client_log_id`).
+
 Which settings a server accepts depends on how it runs workers: several are refused
 outside the Kubernetes deployment (`openrl.worker_launcher` in capabilities is not
 `scheduler`), and the 400 says so. The decision guide for bigger models, which turns
-on `openrl.exclusive`, `openrl.trainer_backend` and `openrl.trainer_device_count`, is in
-`lifecycle.md`. `openrl.trainer_device_count` was named `openrl.trainer_gpus` before; servers still
-accept the old name as a deprecated alias.
+on `openrl.exclusive`, `openrl.trainer_backend`, `openrl.trainer_device_count`, and
+`openrl.sampler_device_count`, is in `lifecycle.md`. `openrl.trainer_device_count` was
+named `openrl.trainer_gpus` before; servers still accept the old name as a deprecated alias.
