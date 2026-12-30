@@ -73,6 +73,27 @@ def logprobs_engine_kwargs() -> dict[str, Any]:
   return kwargs
 
 
+def default_sampler_dtype(is_lora: bool = False) -> str | None:
+  """Default vLLM dtype matching ``training.device.model_dtype`` when ``OPEN_RL_SAMPLER_DTYPE`` is unset.
+
+  Prevents vLLM's ``"auto"`` from loading an FP16 or FP32 HuggingFace checkpoint in a different
+  dtype from the trainer (which loads ``bfloat16`` on TPU and BF16-capable GPUs). LoRA samplers
+  never force ``float32`` on non-BF16 GPUs because vLLM's LoRA kernels reject ``float32``.
+  """
+  if on_tpu_platform():
+    return "bfloat16"
+  try:
+    import torch
+
+    if torch.cuda.is_available():
+      if torch.cuda.is_bf16_supported():
+        return "bfloat16"
+      return None if is_lora else "float32"
+  except Exception:
+    pass
+  return None
+
+
 def _gpu_fp32_head_overrides() -> dict[str, Any]:
   """Keep ``lm_head`` output in FP32 on GPU BF16/FP8 samplers to match the trainer's FP32 head projection."""
   if on_tpu_platform() or os.getenv("OPEN_RL_FP8_LM_HEAD") == "1":
@@ -298,6 +319,12 @@ def engine_args(is_lora: bool, sleep_mode: bool = False) -> dict[str, Any]:
   args.update(logprobs_engine_kwargs())
   precision_kwargs, precision_hf_overrides = sampler_precision_engine_kwargs(is_lora)
   args.update(precision_kwargs)
+  if "dtype" not in args:
+    default_dtype = default_sampler_dtype(is_lora=is_lora)
+    if default_dtype is not None:
+      args["dtype"] = default_dtype
+      if default_dtype == "bfloat16":
+        precision_hf_overrides = {**_gpu_fp32_head_overrides(), **precision_hf_overrides}
   if tensor_parallel_size() > 1:
     args["tensor_parallel_size"] = tensor_parallel_size()
   if os.getenv("VLLM_ENFORCE_EAGER", "0") == "1":
