@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -365,6 +366,37 @@ class HttpSamplerHardeningTest(unittest.IsolatedAsyncioTestCase):
       rec = {
         "request_id": "req-1",
         "revision": "rev1",
+        "model": "base",
+        "prompt_token_ids": [1, 2, 3],
+        "sampling_params": {"max_tokens": 2},
+        "include_prompt_logprobs": False,
+        "topk_sample_logprobs": 0,
+      }
+      self.assertIsNone(await sampler.generate(rec))
+
+  async def test_generate_rejects_answer_when_pause_starts_during_version_lookup(self):
+    replica_url = "http://10.0.0.1:23501"
+    sampler: HttpSampler | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+      if request.url.path == "/inference/v1/generate":
+        return httpx.Response(
+          200,
+          headers={"x-openrl-upstream": "10.0.0.1:23501"},
+          json={"choices": [CHOICE]},
+        )
+      if request.url.path == "/weight_info":
+        # Simulate a concurrent load_weights() pausing the replica and loading target "rev-a" during the version lookup.
+        assert sampler is not None
+        sampler.paused[replica_url] = time.monotonic()
+        return httpx.Response(200, json={"weight_version": "rev-a"})
+      return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+      sampler = HttpSampler(http, "pool-1", "http://router:8081", [replica_url])
+      rec = {
+        "request_id": "req-race",
+        "revision": "rev-a",
         "model": "base",
         "prompt_token_ids": [1, 2, 3],
         "sampling_params": {"max_tokens": 2},

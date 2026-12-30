@@ -309,15 +309,18 @@ class HttpSampler:
     # Envoy names the replica that answered. Its weights must still be the target, with no pause to load others since this was sent.
     name = response.headers.get("x-openrl-upstream")
     replica = f"http://{name}" if name else url
-    if name and replica in self.known_replicas:
-      paused_during = self.paused.get(replica, 0.0) >= sent
-    else:
+
+    def paused_during() -> bool:
+      if name and replica in self.known_replicas:
+        return self.paused.get(replica, 0.0) >= sent
       # Header missing or unrecognized format: fail closed if any replica paused after this request was sent.
-      paused_during = any(ts >= sent for ts in self.paused.values())
+      return any(ts >= sent for ts in self.paused.values())
+
     # A 404 can be a just-frozen LoRA snapshot that the replica's view of the shared volume does not show yet.
     if response.status_code in (400, 422):
       return failed(f"Sampler rejected the request ({response.status_code}): {response.text[:500]}")
-    if response.status_code != 200 or paused_during or await self.version_after_answer(replica) != target:
+    # Check pause state both before (short-circuiting /weight_info) and after (catching a load that starts mid-lookup).
+    if response.status_code != 200 or paused_during() or await self.version_after_answer(replica) != target or paused_during():
       return None
     try:
       return to_result(response.json(), r, compact=True)
