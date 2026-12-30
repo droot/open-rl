@@ -117,7 +117,22 @@ def project_lm_head_weight_fp32(
 
 
 def _has_module_hooks(module: torch.nn.Module) -> bool:
-  return bool(module._forward_pre_hooks or module._forward_hooks or module._backward_pre_hooks or module._backward_hooks)
+  return bool(
+    module._forward_pre_hooks
+    or module._forward_hooks
+    or module._backward_pre_hooks
+    or module._backward_hooks
+    or getattr(module, "_hf_hook", None) is not None
+  )
+
+
+def _is_materialized_linear_on(module: torch.nn.Module, device: torch.device) -> bool:
+  return (
+    type(module) is torch.nn.Linear
+    and not module.weight.is_meta
+    and module.weight.device == device
+    and (module.bias is None or (not module.bias.is_meta and module.bias.device == device))
+  )
 
 
 def project_lm_head_fp32(head: torch.nn.Module, hidden: torch.Tensor) -> torch.Tensor:
@@ -125,7 +140,7 @@ def project_lm_head_fp32(head: torch.nn.Module, hidden: torch.Tensor) -> torch.T
   if not isinstance(hidden, torch.Tensor) or _has_module_hooks(head):
     return head(hidden).float()
   if (
-    type(head) is torch.nn.Linear
+    _is_materialized_linear_on(head, hidden.device)
     and hidden.dtype in (torch.bfloat16, torch.float16)
     and hidden.device.type in ("cuda", "cpu")
     and not hasattr(head.weight, "_local_tensor")
@@ -135,7 +150,7 @@ def project_lm_head_fp32(head: torch.nn.Module, hidden: torch.Tensor) -> torch.T
   # Handle PEFT LoRA-wrapped untied lm_head (train_unembed=True) without falling back to bf16 base truncation.
   base_layer = getattr(head, "base_layer", None)
   if (
-    type(base_layer) is torch.nn.Linear
+    _is_materialized_linear_on(base_layer, hidden.device)
     and hidden.dtype in (torch.bfloat16, torch.float16)
     and hidden.device.type in ("cuda", "cpu")
     and hasattr(head, "lora_A")
@@ -144,18 +159,25 @@ def project_lm_head_fp32(head: torch.nn.Module, hidden: torch.Tensor) -> torch.T
     and not getattr(head, "lora_magnitude_vector", None)
     and not _has_module_hooks(base_layer)
   ):
-    logits = project_lm_head_fp32(base_layer, hidden)
-    if not getattr(head, "disable_adapters", False):
-      for active_adapter in getattr(head, "active_adapters", ()):
-        if active_adapter not in head.lora_A:
-          continue
+    active_adapters = [] if getattr(head, "disable_adapters", False) else [a for a in getattr(head, "active_adapters", ()) if a in head.lora_A]
+    if all(
+      not _has_module_hooks(head.lora_A[a])
+      and not _has_module_hooks(head.lora_B[a])
+      and not head.lora_A[a].weight.is_meta
+      and not head.lora_B[a].weight.is_meta
+      and head.lora_A[a].weight.device == hidden.device
+      and head.lora_B[a].weight.device == hidden.device
+      for a in active_adapters
+    ):
+      logits = project_lm_head_fp32(base_layer, hidden)
+      for active_adapter in active_adapters:
         lora_a = head.lora_A[active_adapter]
         lora_b = head.lora_B[active_adapter]
         dropout = head.lora_dropout[active_adapter]
         scaling = head.scaling[active_adapter]
         x = hidden.to(lora_a.weight.dtype)
         logits = logits + lora_b(lora_a(dropout(x))).float() * scaling
-    return logits
+      return logits
   return head(hidden).float()
 
 

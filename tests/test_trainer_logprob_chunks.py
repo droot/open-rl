@@ -172,6 +172,90 @@ class TestChunkedTargetLogprobs(unittest.TestCase):
     actual = chunk_target_logprobs(head, None, hidden, targets)
     torch.testing.assert_close(actual, expected, rtol=0, atol=1e-5)
 
+  def test_offloaded_or_hf_hook_lm_head_delegates_to_module_forward(self) -> None:
+    """Accelerate offloaded (meta weight) or _hf_hook-wrapped heads must route through head(hidden).float()."""
+    from training.trainer_worker import project_lm_head_fp32
+
+    hidden = torch.randn(4, 8, dtype=torch.bfloat16)
+
+    # Case 1: Accelerate disk/CPU offload leaves weight on meta device with forward wrapped (no PyTorch hooks).
+    meta_head = torch.nn.Linear(8, 16, bias=False, device="meta")
+    real_weight = torch.randn(16, 8, dtype=torch.bfloat16)
+    called_meta = False
+
+    def fake_offload_forward(x: torch.Tensor) -> torch.Tensor:
+      nonlocal called_meta
+      called_meta = True
+      return torch.nn.functional.linear(x, real_weight)
+
+    meta_head.forward = fake_offload_forward  # type: ignore[method-assign]
+    out_meta = project_lm_head_fp32(meta_head, hidden)
+    self.assertTrue(called_meta)
+    self.assertEqual(out_meta.dtype, torch.float32)
+    torch.testing.assert_close(out_meta, torch.nn.functional.linear(hidden, real_weight).float(), rtol=0, atol=0)
+
+    # Case 2: Accelerate AlignDevicesHook attaches _hf_hook without registering PyTorch hook dicts.
+    hooked_head = torch.nn.Linear(8, 16, bias=False, dtype=torch.bfloat16)
+    hooked_head._hf_hook = object()  # type: ignore[attr-defined]
+    called_hook = False
+    orig_forward = hooked_head.forward
+
+    def fake_hook_forward(x: torch.Tensor) -> torch.Tensor:
+      nonlocal called_hook
+      called_hook = True
+      return orig_forward(x)
+
+    hooked_head.forward = fake_hook_forward  # type: ignore[method-assign]
+    out_hook = project_lm_head_fp32(hooked_head, hidden)
+    self.assertTrue(called_hook)
+    self.assertEqual(out_hook.dtype, torch.float32)
+
+  def test_bf16_lm_head_projection_devices_and_grad_modes(self) -> None:
+    """Exercise project_lm_head_fp32 forward/backward across CPU and CUDA (when available), with trainable/frozen weights and bias."""
+    from training.trainer_worker import project_lm_head_fp32
+
+    devices = ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",)
+    for device_name in devices:
+      device = torch.device(device_name)
+      for trainable_weight, use_bias in ((True, False), (False, False), (True, True)):
+        with self.subTest(device=device_name, trainable_weight=trainable_weight, use_bias=use_bias):
+          torch.manual_seed(123)
+          head = torch.nn.Linear(32, 128, bias=use_bias, dtype=torch.bfloat16, device=device)
+          with torch.no_grad():
+            head.weight.normal_(std=4.0 / (32**0.5))
+            if use_bias:
+              head.bias.normal_(std=0.5)
+          head.weight.requires_grad_(trainable_weight)
+          if use_bias:
+            head.bias.requires_grad_(trainable_weight)
+          base_hidden = torch.randn(16, 32, dtype=torch.bfloat16, device=device) * 2.0
+
+          h_ref = base_hidden.clone().requires_grad_(True)
+          w_ref = head.weight.detach().clone().requires_grad_(trainable_weight)
+          b_ref = head.bias.detach().clone().requires_grad_(trainable_weight) if use_bias else None
+          logits_ref = torch.nn.functional.linear(h_ref.float(), w_ref.float(), b_ref.float() if b_ref is not None else None)
+          torch.logsumexp(logits_ref, dim=-1).sum().backward()
+
+          head.zero_grad(set_to_none=True)
+          h_act = base_hidden.clone().requires_grad_(True)
+          logits_act = project_lm_head_fp32(head, h_act)
+          self.assertEqual(logits_act.dtype, torch.float32)
+          torch.logsumexp(logits_act, dim=-1).sum().backward()
+
+          self.assertLess((logits_act.detach() - logits_ref.detach()).abs().max().item(), 1e-3)
+          grad_rel = (h_act.grad.float() - h_ref.grad.float()).norm().item() / (h_ref.grad.float().norm().item() + 1e-12)
+          self.assertLess(grad_rel, 1e-2)
+          if trainable_weight:
+            assert head.weight.grad is not None and w_ref.grad is not None
+            wgrad_rel = (head.weight.grad.float() - w_ref.grad.float()).norm().item() / (w_ref.grad.float().norm().item() + 1e-12)
+            self.assertLess(wgrad_rel, 1e-2)
+            if use_bias:
+              assert head.bias.grad is not None and b_ref is not None and b_ref.grad is not None
+              bgrad_rel = (head.bias.grad.float() - b_ref.grad.float()).norm().item() / (b_ref.grad.float().norm().item() + 1e-12)
+              self.assertLess(bgrad_rel, 1e-2)
+          else:
+            self.assertIsNone(head.weight.grad)
+
 
 if __name__ == "__main__":
   unittest.main()
